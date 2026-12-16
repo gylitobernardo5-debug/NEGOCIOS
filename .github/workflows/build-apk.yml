@@ -32,13 +32,19 @@ jobs:
           distribution: temurin
           java-version: "21"
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
-
-      - name: Accept Android SDK licenses & install Android 36.1
+      - name: Accept Android SDK licenses & ensure SDK tools
         run: |
-          yes | sdkmanager --licenses > /dev/null || true
-          sdkmanager "platform-tools" "platforms;android-36.1" "build-tools;36.0.0"
+          SDK_DIR="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          echo "ANDROID_HOME=$SDK_DIR" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_DIR" >> "$GITHUB_ENV"
+          mkdir -p "$SDK_DIR/licenses"
+          printf "\n24333f8a63b6825ea9c5514f83c2829b004d1fee\n8933bad161af4178b1185d1a37fbf41ea5269c55\nd56f5187479451eabf01fb78af6dfcb131a6481e\n" > "$SDK_DIR/licenses/android-sdk-license"
+          printf "\n84831b9409646a918e30573bab4c9c91346d8abd\n" > "$SDK_DIR/licenses/android-sdk-preview-license"
+          SDKMANAGER="$(command -v sdkmanager || find "$SDK_DIR/cmdline-tools" -name sdkmanager 2>/dev/null | head -n 1 || true)"
+          if [ -n "$SDKMANAGER" ]; then
+            yes | "$SDKMANAGER" --sdk_root="$SDK_DIR" --licenses > /dev/null 2>&1 || true
+            "$SDKMANAGER" --sdk_root="$SDK_DIR" "platform-tools" "platforms;android-36.1" "build-tools;36.0.0" || true
+          fi
 
       - name: Grant execute permission for Gradle Wrapper
         run: chmod +x gradlew
@@ -48,9 +54,11 @@ jobs:
 
       - name: Prepare debug.keystore
         run: |
+          rm -f debug.keystore
           if [ -f debug.keystore.base64 ]; then
-            base64 -d debug.keystore.base64 > debug.keystore
-          elif [ ! -f debug.keystore ]; then
+            base64 -d debug.keystore.base64 > debug.keystore || rm -f debug.keystore
+          fi
+          if [ ! -s debug.keystore ]; then
             keytool -genkeypair -v \
               -keystore debug.keystore \
               -storepass android \
@@ -124,6 +132,7 @@ jobs:
 
       - name: Publish GitHub Release with APK
         if: startsWith(github.ref, 'refs/tags/v') || inputs.create_release == true
+        continue-on-error: true
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || format('v1.0.{0}', github.run_number) }}
@@ -140,5 +149,5 @@ jobs:
           if [ "${{ steps.signing.outputs.has_official_keystore }}" = "true" ]; then
             echo "- **MuribaMarket-release.apk / .aab**: assinado com a sua Keystore oficial configurada nos Secrets." >> "$GITHUB_STEP_SUMMARY"
           else
-            echo "- **MuribaMarket-release.apk**: assinado com chave temporária de CI para instalação direta (configure \`KEYSTORE_BASE64\`, \`STORE_PASSWORD\` e \`KEY_PASSWORD\` nos Secrets do GitHub para assinar com a sua chave oficial da Play Store)." >> "$GITHUB_STEP_SUMMARY"
+            echo "- **MuribaMarket-release.apk**: assinado com chave temporária de CI para instalação direta." >> "$GITHUB_STEP_SUMMARY"
           fi
