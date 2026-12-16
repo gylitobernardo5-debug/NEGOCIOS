@@ -1,0 +1,6 @@
+{
+  "name": "Muriba Market",
+  "description": "Loja digital profissional para ebooks, cursos e ficheiros digitais com M-Pesa e e-Mola, painel de administrador e gestão de vendas.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,144 @@
+name: Build Muriba Market APK
+
+on:
+  push:
+    branches: [ main, master ]
+    tags: [ "v*" ]
+  pull_request:
+    branches: [ main, master ]
+  workflow_dispatch:
+    inputs:
+      create_release:
+        description: "Criar GitHub Release pública com o APK anexado"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build & Package Android APK
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Accept Android SDK licenses & install Android 36.1
+        run: |
+          yes | sdkmanager --licenses > /dev/null || true
+          sdkmanager "platform-tools" "platforms;android-36.1" "build-tools;36.0.0"
+
+      - name: Grant execute permission for Gradle Wrapper
+        run: chmod +x gradlew
+
+      - name: Set up Gradle cache
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Prepare debug.keystore
+        run: |
+          if [ -f debug.keystore.base64 ]; then
+            base64 -d debug.keystore.base64 > debug.keystore
+          elif [ ! -f debug.keystore ]; then
+            keytool -genkeypair -v \
+              -keystore debug.keystore \
+              -storepass android \
+              -alias androiddebugkey \
+              -keypass android \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
+          fi
+
+      - name: Run Unit Tests
+        run: ./gradlew :app:testDebugUnitTest --tests "com.example.MuribaSecurityUnitTest" --tests "com.example.ExampleUnitTest" --no-daemon
+
+      - name: Build Debug APK
+        run: ./gradlew :app:assembleDebug --no-daemon
+
+      - name: Prepare Release Signing
+        id: signing
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          if [ -n "$KEYSTORE_BASE64" ] && [ -n "$STORE_PASSWORD" ] && [ -n "$KEY_PASSWORD" ]; then
+            echo "$KEYSTORE_BASE64" | base64 -d > "${{ runner.temp }}/upload-key.jks"
+            echo "KEYSTORE_PATH=${{ runner.temp }}/upload-key.jks" >> "$GITHUB_ENV"
+            echo "STORE_PASSWORD=$STORE_PASSWORD" >> "$GITHUB_ENV"
+            echo "KEY_PASSWORD=$KEY_PASSWORD" >> "$GITHUB_ENV"
+            echo "has_official_keystore=true" >> "$GITHUB_OUTPUT"
+          else
+            CI_PASS="MuribaCI_$(date +%s)"
+            keytool -genkeypair -v \
+              -keystore "${{ runner.temp }}/ci-upload-key.jks" \
+              -storepass "$CI_PASS" \
+              -alias upload \
+              -keypass "$CI_PASS" \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -dname "CN=Muriba Market CI,O=Muriba Market,C=MZ"
+            echo "KEYSTORE_PATH=${{ runner.temp }}/ci-upload-key.jks" >> "$GITHUB_ENV"
+            echo "STORE_PASSWORD=$CI_PASS" >> "$GITHUB_ENV"
+            echo "KEY_PASSWORD=$CI_PASS" >> "$GITHUB_ENV"
+            echo "has_official_keystore=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build Release APK
+        run: ./gradlew :app:assembleRelease --no-daemon
+
+      - name: Build Release App Bundle (AAB) when official keystore is configured
+        if: steps.signing.outputs.has_official_keystore == 'true'
+        run: ./gradlew :app:bundleRelease --no-daemon
+
+      - name: Collect downloadable APK outputs
+        run: |
+          mkdir -p dist
+          cp app/build/outputs/apk/debug/app-debug.apk dist/MuribaMarket-debug.apk
+          cp app/build/outputs/apk/release/app-release.apk dist/MuribaMarket-release.apk
+          if [ -f app/build/outputs/bundle/release/app-release.aab ]; then
+            cp app/build/outputs/bundle/release/app-release.aab dist/MuribaMarket-release.aab
+          fi
+          ls -lh dist/
+
+      - name: Upload Muriba Market APKs (Artifacts)
+        uses: actions/upload-artifact@v4
+        with:
+          name: MuribaMarket-APK
+          path: dist/*
+          retention-days: 30
+
+      - name: Publish GitHub Release with APK
+        if: startsWith(github.ref, 'refs/tags/v') || inputs.create_release == true
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || format('v1.0.{0}', github.run_number) }}
+          name: Muriba Market (${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || format('Build #{0}', github.run_number) }})
+          body: |
+            Build automático da aplicação Android **Muriba Market — Loja Digital**.
+            Descarregue `MuribaMarket-release.apk` (ou `MuribaMarket-debug.apk`) abaixo para instalar no seu dispositivo Android.
+          files: dist/*
+
+      - name: Write Build Summary
+        run: |
+          echo "### Muriba Market — APK Gerado com Sucesso" >> "$GITHUB_STEP_SUMMARY"
+          echo "- **MuribaMarket-debug.apk**: pronto para instalação e testes." >> "$GITHUB_STEP_SUMMARY"
+          if [ "${{ steps.signing.outputs.has_official_keystore }}" = "true" ]; then
+            echo "- **MuribaMarket-release.apk / .aab**: assinado com a sua Keystore oficial configurada nos Secrets." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "- **MuribaMarket-release.apk**: assinado com chave temporária de CI para instalação direta (configure \`KEYSTORE_BASE64\`, \`STORE_PASSWORD\` e \`KEY_PASSWORD\` nos Secrets do GitHub para assinar com a sua chave oficial da Play Store)." >> "$GITHUB_STEP_SUMMARY"
+          fi
